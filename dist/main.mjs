@@ -2400,7 +2400,7 @@ import { join as join4, resolve as resolve3 } from "node:path";
 // packages/harness-kit/package.json
 var package_default = {
   name: "@openartifactsai/harness-kit",
-  version: "0.25.1",
+  version: "0.25.2",
   private: true,
   type: "module",
   description: "The SDK an agent app uses to integrate Open Artifacts: find or start the local daemon, hold a Harness API connection that reconnects, register the tools, take comment wakes and page opens, and follow the artifacts its sessions make.",
@@ -2411,7 +2411,7 @@ var package_default = {
     "./legacy": "./src/legacy.ts"
   },
   dependencies: {
-    "@openartifactsai/protocol": "0.25.1"
+    "@openartifactsai/protocol": "0.25.2"
   },
   sideEffects: false,
   engines: {
@@ -3267,11 +3267,17 @@ function harnessOf(kind, settings = {}) {
   if (mapped) return agentKinds(settings.agents).has(agent) || agent === "claude-agent-teams" && agentKinds(settings.agents).has("claude") ? mapped : null;
   return settings.otherAgents === true ? OTHER_HARNESS : null;
 }
+function workspaceHost(row) {
+  if (!row || typeof row !== "object") return null;
+  const path = typeof row.path === "string" ? row.path.toLowerCase() : "";
+  if (path.startsWith("\\\\wsl.localhost\\") || path.startsWith("\\\\wsl$\\") || path.startsWith("//wsl.localhost/")) return "wsl";
+  const host = row.hostId;
+  if (host === null || host === void 0 || host === "local") return "local";
+  return String(host).startsWith("ssh:") ? "ssh" : "runtime";
+}
 function isLocalWorkspace(row) {
   if (!row || typeof row.path !== "string" || !row.path) return false;
-  if (row.hostId !== null && row.hostId !== void 0 && row.hostId !== "local") return false;
-  const path = row.path.toLowerCase();
-  return !(path.startsWith("\\\\wsl.localhost\\") || path.startsWith("\\\\wsl$\\") || path.startsWith("//wsl.localhost/"));
+  return workspaceHost(row) === "local";
 }
 function sessionStatus(state) {
   return state === "working" ? "running" : "idle";
@@ -3710,10 +3716,18 @@ function createWorker(orca, deps) {
     }
   }
   async function list(input) {
-    const state = await deps.readDaemon(home).catch(() => null);
-    if (!state) return { daemon: false, workspace: null, artifacts: [] };
-    if (!workspaces.size) await sync();
+    if (!workspaces.size) {
+      try {
+        await sync();
+      } catch (error) {
+        log(`sync: ${message(error)}`);
+      }
+    }
     const workspace = input?.workspaceId && workspaces.get(input.workspaceId) || await focusedWorkspace();
+    const state = await deps.readDaemon(home).catch(() => null);
+    const where = workspaceHost(workspace);
+    if (where && where !== "local") return { daemon: !!state, workspace: { id: workspace.id, name: workspace.name, path: workspace.path }, remote: { kind: where }, artifacts: [] };
+    if (!state) return { daemon: false, workspace: null, artifacts: [] };
     let artifacts = [];
     try {
       artifacts = (await deps.api(state, "artifacts"))?.artifacts ?? [];
