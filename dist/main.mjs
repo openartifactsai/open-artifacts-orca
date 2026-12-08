@@ -2400,7 +2400,7 @@ import { join as join4, resolve as resolve3 } from "node:path";
 // packages/harness-kit/package.json
 var package_default = {
   name: "@openartifactsai/harness-kit",
-  version: "0.25.3",
+  version: "0.25.4",
   private: true,
   type: "module",
   description: "The SDK an agent app uses to integrate Open Artifacts: find or start the local daemon, hold a Harness API connection that reconnects, register the tools, take comment wakes and page opens, and follow the artifacts its sessions make.",
@@ -2411,7 +2411,7 @@ var package_default = {
     "./legacy": "./src/legacy.ts"
   },
   dependencies: {
-    "@openartifactsai/protocol": "0.25.3"
+    "@openartifactsai/protocol": "0.25.4"
   },
   sideEffects: false,
   engines: {
@@ -3707,13 +3707,29 @@ function createWorker(orca, deps) {
     };
   }
   async function focusedWorkspace() {
+    let context;
     try {
-      const context = await call("workspace.readContext", {});
-      if (!context) return null;
-      return (context.workspaceId && workspaces.get(context.workspaceId)) ?? [...workspaces.values()].find((row) => row.name === context.displayName && (row.branch ?? "") === (context.branch ?? "")) ?? null;
+      context = await call("workspace.readContext", {});
     } catch {
       return null;
     }
+    if (!context) return null;
+    const id = typeof context.workspaceId === "string" && context.workspaceId ? context.workspaceId : null;
+    if (!id) return [...workspaces.values()].find((row2) => row2.name === context.displayName && (row2.branch ?? "") === (context.branch ?? "")) ?? null;
+    const known = workspaces.get(id);
+    if (known) return known;
+    let answer;
+    try {
+      answer = await call("workspace.list", {});
+    } catch (error) {
+      log(`workspace.list: ${message(error)}`);
+      return null;
+    }
+    const rows = Array.isArray(answer?.workspaces) ? answer.workspaces : [];
+    const row = rows.find((candidate) => candidate?.id === id);
+    if (row) return row;
+    if (answer?.truncated === true) return null;
+    return { id, name: typeof context.displayName === "string" && context.displayName ? context.displayName : null, path: null, elsewhere: true };
   }
   async function list(input) {
     if (!workspaces.size) {
@@ -3725,7 +3741,7 @@ function createWorker(orca, deps) {
     }
     const workspace = input?.workspaceId && workspaces.get(input.workspaceId) || await focusedWorkspace();
     const state = await deps.readDaemon(home).catch(() => null);
-    const where = workspaceHost(workspace);
+    const where = workspace?.elsewhere ? "runtime" : workspaceHost(workspace);
     if (where && where !== "local") return { daemon: !!state, workspace: { id: workspace.id, name: workspace.name, path: workspace.path }, remote: { kind: where }, artifacts: [] };
     if (!state) return { daemon: false, workspace: null, artifacts: [] };
     let artifacts = [];
