@@ -928,6 +928,7 @@ var SELECTION_SNAPSHOT_LIMITS = Object.freeze({
   itemKind: 32,
   itemLabel: 60
 });
+var ASK_REPLY_MAX_BYTES = 16 * 1024;
 var WAKE_HANDOFF_PREFIX = "[Open Artifacts] ";
 var WAKE_REASONS = ["comment", "request", "task"];
 var SENDER_ROLES = ["owner", "editor", "commenter", "viewer"];
@@ -4587,7 +4588,7 @@ import { join as join6, resolve as resolve3 } from "node:path";
 // packages/harness-kit/package.json
 var package_default = {
   name: "@openartifactsai/harness-kit",
-  version: "0.40.4",
+  version: "0.40.5",
   private: true,
   type: "module",
   description: "The SDK an agent app uses to integrate Open Artifacts: find or start the local daemon, hold a Harness API connection that reconnects, register the tools, take comment wakes and page opens, and follow the artifacts its sessions make.",
@@ -4598,7 +4599,7 @@ var package_default = {
     "./legacy": "./src/legacy.ts"
   },
   dependencies: {
-    "@openartifactsai/protocol": "0.40.4"
+    "@openartifactsai/protocol": "0.40.5"
   },
   sideEffects: false,
   engines: {
