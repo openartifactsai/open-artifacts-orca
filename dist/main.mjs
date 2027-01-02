@@ -1018,6 +1018,36 @@ var SITE_TYPE_VISIBILITIES = Object.freeze(["private", "site", "link"]);
 
 // packages/protocol/src/replica.ts
 var REPLICA_TEXT_BYTES = 256 * 1024;
+var REPLICA_ROUTES = {
+  /**
+   * `GET ?id=` → {@link ReplicaStatus}; 404 `not_found` for an artifact that is not published. Asks the site nothing, but
+   * for one it would answer `localRefusal: 'site'` for: that site may have been updated, so it is asked first, for a moment.
+   * `&front=1`: the artifact's page is in front again, which counts as opening it (a local copy that syncs by itself asks
+   * its site for news then).
+   */
+  status: "artifacts.sync",
+  /** `POST {id, answers?}` → {@link ReplicaSyncResult}: syncs now, first applying the {@link ConflictAnswer}s given. */
+  sync: "artifacts.sync",
+  /**
+   * `POST {id, mode}` → {@link ReplicaStatus}. To `live` it syncs first and is refused (409 `conflict`) while a conflict
+   * waits; to `local` it brings the site's version home first. 400 `unsupported` with why when it cannot be `local`.
+   */
+  mode: "artifacts.sync.mode",
+  /**
+   * `GET ?id=&path=&side=base|local|site` → {@link ReplicaVersionText}: one version of a waiting conflict (its
+   * {@link ReplicaConflict.files}; for a part of a file, the words or cells it is about), for the page to show side by
+   * side. 404 `not_found` when that conflict is gone or that side has no file.
+   */
+  version: "artifacts.sync.version",
+  /**
+   * `POST {link}` → {@link ReplicaPulled}: a copy here of an artifact on a connected site, by its address there. One of the
+   * person's own, or one they may edit, becomes a copy that syncs; one they may only see or comment on, an artifact of this
+   * computer that has no link to the site.
+   */
+  pull: "artifacts.pull",
+  /** `POST {id}` → `{}`: the person has read that the copy ended ({@link EndedCopy}); no page says it again. */
+  ended: "artifacts.sync.ended"
+};
 
 // packages/protocol/src/share.ts
 var DEFAULT_SHARE_ENDPOINT = "https://open-artifacts.ai";
@@ -2338,7 +2368,7 @@ function newTypeSection(o) {
 
 Those are commands of the \`open-artifacts\` command line: when you cannot run it, give the person the commands.`;
 }
-var topicsLine = (topics, words = TOPIC_WORDS) => `For more, \`Artifact {action: "help", name: "<topic>"}\`: ${topics.map((name) => `\`${name}\` (${words[name]})`).join(", ")}.`;
+var topicsLine = (topics, words2 = TOPIC_WORDS) => `For more, \`Artifact {action: "help", name: "<topic>"}\`: ${topics.map((name) => `\`${name}\` (${words2[name]})`).join(", ")}.`;
 var TOPICS_LINE = /* @__PURE__ */ topicsLine(HELP_TOPICS);
 var laterLines = (o) => [...REMINDERS.map((item) => `- ${item}`), ...o.agentAccess ? [`  Local agentAccess is ${o.agentAccess}.`] : [], "", TOPICS_LINE].join("\n");
 var entryGuides = () => `Without \`reference/\` beside this file, its guides are at \`${AUTHORING_GUIDE_URL["new-type"].replace(/[^/]+$/, "<file>")}\`.`;
@@ -2715,8 +2745,8 @@ async function speech({ request, made, by, store }, model, keep) {
     const out2 = measured(file, "audio", by.label);
     const n = typeof file.n === "number" && Number.isInteger(file.n) && file.n >= 1 && file.n <= asked.lines.length ? file.n : clips2.length + 1;
     const ref = await store({ bytes: out2.bytes, mime: out2.mime, name: `line-${String(n).padStart(3, "0")}.${mediaExtension(out2.mime)}` });
-    const words = Array.isArray(file.words) && asked.timestamps !== "none" ? file.words.filter((w) => isRecord(w) && typeof w.text === "string" && typeof w.start === "number" && typeof w.end === "number") : void 0;
-    clips2.push({ n, ref, mime: out2.mime, dur: out2.dur ?? 0, bytes: out2.bytes.length, ...words?.length ? { words } : {} });
+    const words2 = Array.isArray(file.words) && asked.timestamps !== "none" ? file.words.filter((w) => isRecord(w) && typeof w.text === "string" && typeof w.start === "number" && typeof w.end === "number") : void 0;
+    clips2.push({ n, ref, mime: out2.mime, dur: out2.dur ?? 0, bytes: out2.bytes.length, ...words2?.length ? { words: words2 } : {} });
     keep(ref, { line: n, ...typeof made.voice === "string" && made.voice ? { voice: made.voice } : {} });
   }
   clips2.sort((a, b) => a.n - b.n);
@@ -2915,15 +2945,15 @@ function i18nFor(i18n, lang) {
   const same = exact ?? keys.find((k) => k.toLowerCase().split("-")[0] === want.split("-")[0]);
   return same ? i18n[same] ?? {} : {};
 }
-function localizedInputs(inputs, words) {
+function localizedInputs(inputs, words2) {
   return inputs.map((input) => {
-    const w = words.inputs?.[input.id];
+    const w = words2.inputs?.[input.id];
     if (!w) return { ...input };
     return { ...input, ...w.label ? { label: w.label } : {}, ...w.placeholder ? { placeholder: w.placeholder } : {}, ...w.help ? { help: w.help } : {}, ...w.options ? { optionNames: w.options } : {} };
   });
 }
-function localizedStartPrompts(templates, words) {
-  return templates.map((t) => words.templates?.[t.id]?.name ? { ...t, name: words.templates[t.id].name } : { ...t });
+function localizedStartPrompts(templates, words2) {
+  return templates.map((t) => words2.templates?.[t.id]?.name ? { ...t, name: words2.templates[t.id].name } : { ...t });
 }
 var PROGRAM_EXTENSIONS = Object.freeze([".sh", ".bash", ".zsh", ".fish", ".command", ".ps1", ".psm1", ".bat", ".cmd", ".exe", ".com", ".msi", ".dll", ".dylib", ".so", ".py", ".pyc", ".rb", ".pl", ".php", ".jar", ".app", ".scpt", ".applescript", ".vbs", ".wsf", ".node"]);
 
@@ -3006,19 +3036,19 @@ var isAutoLanguage = (option) => languageCode(option) === null && /\b(auto|autom
 // packages/protocol/src/start-form.ts
 var clip = (value, max) => typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
 function startFormView(tile, lang) {
-  const words = i18nFor(tile.i18n, lang);
-  const fields = localizedInputs(inputsOf({ inputs: tile.inputs }), words).map((field) => ({
+  const words2 = i18nFor(tile.i18n, lang);
+  const fields = localizedInputs(inputsOf({ inputs: tile.inputs }), words2).map((field) => ({
     ...field,
     label: clip(field.label, TEMPLATE_LIMITS.label) || field.id,
     ...field.placeholder ? { placeholder: clip(field.placeholder, TEMPLATE_LIMITS.placeholder) } : {},
     ...field.help ? { help: clip(field.help, TEMPLATE_LIMITS.help) } : {},
     ...field.optionNames ? { optionNames: Object.fromEntries(Object.entries(field.optionNames).map(([value, name]) => [value, clip(name, TEMPLATE_LIMITS.option) || value])) } : {}
   }));
-  const prompts = localizedStartPrompts(startPromptsOf({ templates: tile.templates }), words).map((p) => ({ ...p, name: clip(p.name, TEMPLATE_LIMITS.templateName) || p.id }));
+  const prompts = localizedStartPrompts(startPromptsOf({ templates: tile.templates }), words2).map((p) => ({ ...p, name: clip(p.name, TEMPLATE_LIMITS.templateName) || p.id }));
   return {
-    name: clip(words.name ?? words.title ?? tile.title, TEMPLATE_LIMITS.title) || tile.id,
+    name: clip(words2.name ?? words2.title ?? tile.title, TEMPLATE_LIMITS.title) || tile.id,
     // The gallery's line first, as its card has it: one sentence for what it gives, wherever it is said.
-    about: clip(words.gallery?.summary ?? words.summary ?? tile.gallery?.summary ?? tile.summary ?? words.description ?? tile.description, TEMPLATE_LIMITS.summary),
+    about: clip(words2.gallery?.summary ?? words2.summary ?? tile.gallery?.summary ?? tile.summary ?? words2.description ?? tile.description, TEMPLATE_LIMITS.summary),
     fields,
     prompts,
     bases: (tile.base ?? []).filter((b) => typeof b === "string" && b !== "")
@@ -3186,8 +3216,8 @@ var START_PROMPT_WORDS = {
   }
 };
 function startPromptWords(language) {
-  const words = START_PROMPT_WORDS[/^zh\b/i.test(language ?? "") ? "zh-CN" : "en"];
-  return (key, params = {}) => words[key].replace(/\{(\w+)\}/g, (whole, name) => Object.hasOwn(params, name) ? params[name] : whole);
+  const words2 = START_PROMPT_WORDS[/^zh\b/i.test(language ?? "") ? "zh-CN" : "en"];
+  return (key, params = {}) => words2[key].replace(/\{(\w+)\}/g, (whole, name) => Object.hasOwn(params, name) ? params[name] : whole);
 }
 function baseName(t, id) {
   return BUILTIN_TYPE_IDS.includes(id) ? t(`type.${id}`) : id;
@@ -4778,11 +4808,11 @@ var HarnessClient = class {
 
 // packages/harness-kit/src/templates.ts
 function harnessTemplates(connection) {
-  const R = LIBRARY_ROUTES;
+  const R2 = LIBRARY_ROUTES;
   const call = async (route, body, query) => checked(await api(await connection.state(), route, body, query ? { query } : {}));
   const post = (route, body) => call(route, body);
-  const entries = async (marketplace, refresh = false) => (await call(R.marketplacesEntries, void 0, { name: marketplace, ...refresh ? { refresh: "1" } : {} })).entries;
-  const installed = async () => (await call(R.types)).types.filter((type) => !type.shadowedBy);
+  const entries = async (marketplace, refresh = false) => (await call(R2.marketplacesEntries, void 0, { name: marketplace, ...refresh ? { refresh: "1" } : {} })).entries;
+  const installed = async () => (await call(R2.types)).types.filter((type) => !type.shadowedBy);
   const offered = (blocked) => {
     if (blocked) throw new OpenArtifactsError("unsupported", blocked);
   };
@@ -4824,42 +4854,42 @@ function harnessTemplates(connection) {
     return { id: done.id, name: done.name, version: done.version };
   };
   return {
-    marketplaces: () => call(R.marketplaces),
-    previewMarketplace: (source, options) => post(R.marketplacesAdd, { source, ...options?.as ? { as: options.as } : {}, preview: true }),
-    addMarketplace: async (source, options) => (await post(R.marketplacesAdd, { source, ...options?.as ? { as: options.as } : {} })).marketplace,
+    marketplaces: () => call(R2.marketplaces),
+    previewMarketplace: (source, options) => post(R2.marketplacesAdd, { source, ...options?.as ? { as: options.as } : {}, preview: true }),
+    addMarketplace: async (source, options) => (await post(R2.marketplacesAdd, { source, ...options?.as ? { as: options.as } : {} })).marketplace,
     async refreshMarketplaces(name) {
-      await post(R.marketplacesUpdate, name ? { name } : {});
+      await post(R2.marketplacesUpdate, name ? { name } : {});
     },
     async removeMarketplace(name) {
-      await post(R.marketplacesRemove, { name });
+      await post(R2.marketplacesRemove, { name });
     },
     entries: (marketplace, options) => entries(marketplace, options?.refresh),
     async search(query) {
-      const found = await call(R.marketplacesSearch, void 0, { q: query });
+      const found = await call(R2.marketplacesSearch, void 0, { q: query });
       return { entries: found.entries, unread: found.unread };
     },
     async picture(address) {
       const at = new URL(address, "http://localhost/api/");
-      if (!at.pathname.endsWith(`.${R.marketplacesImage}`) && !at.pathname.endsWith(`/${R.marketplacesImage}`)) throw new OpenArtifactsError("invalid_argument", "picture takes an address from entry.preview or entry.icon.");
-      const { type, dataUrl } = await call(R.marketplacesImage, void 0, { ...Object.fromEntries(at.searchParams), as: "json" });
+      if (!at.pathname.endsWith(`.${R2.marketplacesImage}`) && !at.pathname.endsWith(`/${R2.marketplacesImage}`)) throw new OpenArtifactsError("invalid_argument", "picture takes an address from entry.preview or entry.icon.");
+      const { type, dataUrl } = await call(R2.marketplacesImage, void 0, { ...Object.fromEntries(at.searchParams), as: "json" });
       return { type, dataUrl };
     },
-    preview: (entry) => post(R.typesPreview, { entry }),
+    preview: (entry) => post(R2.typesPreview, { entry }),
     async install(entry, options = {}) {
       const as = options.as ? { as: options.as } : {};
-      if (options.sha256) return put(R.typesInstall, { sha256: options.sha256, ...as });
-      const preview = await post(R.typesPreview, { entry, ...as });
-      return installedFrom(preview) ?? put(R.typesInstall, { sha256: preview.sha256, ...as });
+      if (options.sha256) return put(R2.typesInstall, { sha256: options.sha256, ...as });
+      const preview = await post(R2.typesPreview, { entry, ...as });
+      return installedFrom(preview) ?? put(R2.typesInstall, { sha256: preview.sha256, ...as });
     },
     installed,
-    previewUpdate: (id) => post(R.typesUpdate, { id }),
+    previewUpdate: (id) => post(R2.typesUpdate, { id }),
     async update(id, options = {}) {
-      if (options.sha256) return put(R.typesUpdate, { id, sha256: options.sha256 });
-      const preview = await post(R.typesUpdate, { id });
-      return installedFrom(preview) ?? put(R.typesUpdate, { id, sha256: preview.sha256 });
+      if (options.sha256) return put(R2.typesUpdate, { id, sha256: options.sha256 });
+      const preview = await post(R2.typesUpdate, { id });
+      return installedFrom(preview) ?? put(R2.typesUpdate, { id, sha256: preview.sha256 });
     },
     async uninstall(id) {
-      await post(R.typesUninstall, { id });
+      await post(R2.typesUninstall, { id });
     },
     async form(template, options = {}) {
       const { source, installed: here } = await sourceOf(template);
@@ -4882,7 +4912,7 @@ function harnessTemplates(connection) {
       }
       const request = startPromptText(startPromptWords(language), view2, state, typeUrl(source.id));
       const { base, files, ...start } = startRequestOf(view2, state, request);
-      const made = await post(R.create, {
+      const made = await post(R2.create, {
         type: source.id,
         ...title ? { title } : {},
         ...folder ? { folder } : {},
@@ -4891,7 +4921,7 @@ function harnessTemplates(connection) {
       });
       const daemon = await connection.state();
       for (const [i, file] of startFormFiles(view2, state).entries()) {
-        const target = new URL(`/api/open-artifacts.${R.source}`, daemon.url);
+        const target = new URL(`/api/open-artifacts.${R2.source}`, daemon.url);
         target.searchParams.set("id", made.id);
         target.searchParams.set("name", made.files?.[i] ?? file.name);
         const response = await fetch(target, { method: "POST", headers: { Authorization: `Bearer ${daemon.token}`, "Content-Type": "application/octet-stream" }, body: new Blob([new Uint8Array(file.bytes)]) });
@@ -4919,7 +4949,7 @@ import { join as join6, resolve as resolve3 } from "node:path";
 // packages/harness-kit/package.json
 var package_default = {
   name: "@openartifactsai/harness-kit",
-  version: "0.43.6",
+  version: "0.43.7",
   private: true,
   type: "module",
   description: "The SDK an agent app uses to integrate Open Artifacts: find or start the local daemon, hold a Harness API connection that reconnects, register the tools, take comment wakes and page opens, and follow the artifacts its sessions make.",
@@ -4930,7 +4960,7 @@ var package_default = {
     "./legacy": "./src/legacy.ts"
   },
   dependencies: {
-    "@openartifactsai/protocol": "0.43.6"
+    "@openartifactsai/protocol": "0.43.7"
   },
   sideEffects: false,
   engines: {
@@ -6014,14 +6044,17 @@ function samePage(a, b) {
   }
 }
 var unknownFocus = (envelope) => !envelope.ok && /focus/i.test(String(envelope.error?.message ?? "")) && /unknown|not allowed|unexpected|invalid/i.test(String(envelope.error?.message ?? ""));
-async function openTab(run2, { url, workspace = null }) {
+async function openTab(run2, { url, workspace = null, exact = false }) {
   const scope = workspace ? ["--worktree", `path:${workspace}`] : [];
   const listed = await run2(["tab", "list", ...scope, "--json"]);
   const tabs = listed.ok && Array.isArray(listed.result?.tabs) ? listed.result.tabs : [];
   const open = tabs.find((tab) => typeof tab?.url === "string" && typeof tab.browserPageId === "string" && samePage(tab.url, url));
   if (open) {
     const switched = await run2(["tab", "switch", "--page", open.browserPageId, ...scope, "--json", "--focus"]);
-    if (switched.ok) return true;
+    if (switched.ok) {
+      if (exact && open.url !== url) await run2(["browser", "goto", "--url", url, ...scope, "--json"]);
+      return true;
+    }
   }
   const create = ["tab", "create", "--url", url, ...scope, "--json"];
   let created = await run2([...create, "--focus"]);
@@ -6074,6 +6107,520 @@ var DEFAULT_WAKE_LINE = "Open Artifacts: new messages from an artifact page are 
 function ownWakeLine(setting) {
   const line = typeof setting === "string" ? setting.trim() : "";
   return line && line !== DEFAULT_WAKE_LINE ? line : null;
+}
+
+// packages/library-page/src/library/settings-routes.ts
+var SETTINGS_ROUTES = Object.freeze({
+  "access.status": "GET",
+  "access.agent.set": "POST",
+  // Signs one browser out that came in over HTTPS: the person's, on this computer.
+  "access.signout": "POST",
+  "models.list": "GET",
+  "models.catalog": "GET",
+  "models.set": "POST",
+  "models.remove": "POST",
+  "models.test": "POST",
+  // Settings → Models, media: the sources of speech, transcripts, pictures, music, sound effects and video (`MEDIA_LIBRARY_ROUTES` in the protocol).
+  // The writes, the test, the description and the download are the person's: refused from inside an agent's session.
+  "media.list": "GET",
+  "media.set": "POST",
+  "media.remove": "POST",
+  "media.test": "POST",
+  "media.describe": "POST",
+  "media.install": "POST",
+  // The Shell's AI models panel: an artifact's own source of a kind, or forgetting what it was allowed.
+  "media.artifact": "POST",
+  // The add-a-source steps' third way: the connectors and their tools a source can bind (it starts the connectors).
+  "media.tools": "POST",
+  // Settings → Send targets: the services a doc can be sent to (`SEND_LIBRARY_ROUTES` in the protocol). The writes, the
+  // test, signing in and letting agents send there are the person's: refused from inside an agent's session. The sends
+  // themselves are the Shell's.
+  "send.list": "GET",
+  "send.set": "POST",
+  "send.remove": "POST",
+  "send.test": "POST",
+  "send.signin": "POST",
+  "send.signout": "POST",
+  "send.agent": "POST",
+  "grants.list": "GET",
+  "grants.revoke": "POST",
+  "usage.summary": "GET",
+  "runtime.status": "GET",
+  "runtime.check": "POST",
+  "runtime.update": "POST",
+  "runtime.policy": "POST",
+  "runtime.restart": "POST",
+  types: "GET",
+  "types.sites": "GET",
+  "types.new": "POST",
+  // An artifact's card: Save as template (`asTemplate`), and lifting the restriction of a page made with someone
+  // else's template (the person's own; the daemon refuses it from an agent's session).
+  "types.from": "POST",
+  "artifacts.unrestrict": "POST",
+  "types.enable": "POST",
+  "types.disable": "POST",
+  "types.trust": "POST",
+  "types.attribution": "POST",
+  "types.preview": "POST",
+  // Export: one of the person's own types zipped (`as: "json"`, the zip in base64).
+  "types.pack": "POST",
+  "types.install": "POST",
+  "types.uninstall": "POST",
+  "types.update": "POST",
+  // The gallery: the marketplaces, their entries and pictures (`LIBRARY_ROUTES.marketplaces*` in the protocol).
+  marketplaces: "GET",
+  "marketplaces.entries": "GET",
+  "marketplaces.search": "GET",
+  "marketplaces.image": "GET",
+  "marketplaces.add": "POST",
+  "marketplaces.remove": "POST",
+  "marketplaces.update": "POST",
+  "marketplaces.withdrawn": "GET",
+  "marketplaces.withdrawn.dismiss": "POST",
+  // The anonymous statistics (`STATISTICS_*` in the protocol): the state with what is sent next and what was sent, that
+  // the notice was shown, the switch, and emptying the record. The writes are the person's: refused from inside an
+  // agent's session.
+  statistics: "GET",
+  "statistics.notice": "POST",
+  "statistics.set": "POST",
+  "statistics.clear": "POST",
+  // Settings → Sharing: the sites artifacts are shared to (`SITES_ROUTES` in the protocol).
+  sites: "GET",
+  "sites.probe": "POST",
+  "sites.add": "POST",
+  "sites.add.wait": "POST",
+  "sites.add.cancel": "POST",
+  "sites.signin": "POST",
+  "sites.signout": "POST",
+  "sites.remove": "POST",
+  "sites.default": "POST",
+  "sites.settings": "POST"
+});
+
+// packages/library-page/src/library/folder-routes.ts
+var FOLDER_ROUTES = Object.freeze({
+  "folders.suggestions": "GET",
+  "folders.suggestions.dismiss": "POST",
+  "folders.share.facts": "GET",
+  "folders.share.status": "GET",
+  "folders.share": "POST",
+  "folders.share.settings": "POST",
+  "folders.share.stop": "POST",
+  "folders.share.exclude": "POST"
+});
+
+// plugins/orca/src/wire.ts
+var ASK = Object.freeze({
+  /** Whether Open Artifacts runs: → {@link DaemonStatus}. */
+  status: "oa.status",
+  /** Starts it: → {@link DaemonStatus}. */
+  start: "oa.start",
+  /** Opens an artifact: {@link ShowRequest} → {@link ShowAnswer}. */
+  show: "oa.show",
+  /** One Library API call: {@link CallRequest} → {@link CallAnswer}. */
+  call: "oa.call",
+  /** A call that was still running: `{ id }` → {@link CallAnswer}. */
+  wait: "oa.call.wait",
+  /** A part of a long answer: `{ id, part }` → {@link PartAnswer}. */
+  part: "oa.call.part",
+  /** A part of a body, before the call that sends it: {@link UploadPart} → `{ ok }`. */
+  upload: "oa.call.upload",
+  /** Pictures, several at once: `{ items: PictureRequest[] }` → {@link PicturesAnswer}. */
+  pictures: "oa.pictures",
+  /** What happened in the library since: `{ cursor }` → {@link EventsAnswer}, held until something does. */
+  events: "oa.events"
+});
+var UPLOAD_PART_BYTES = 45e3;
+var ANSWER_PART_BYTES = 51e4;
+var ANSWER_MAX = 72e4;
+var PICTURES_MAX = 24;
+var HOLD_MS = 2e4;
+
+// plugins/orca/src/library.ts
+var R = LIBRARY_ROUTES;
+var TYPE_ICON = "type.icon";
+var PAGE_ROUTES = new Map([
+  ...Object.entries({ ...FOLDER_ROUTES, ...SETTINGS_ROUTES }).map(([name, method]) => [name, [method]]),
+  ...[R.artifacts, R.artifact, R.types, R.harnesses, R.sessionModels, R.folders, R.runtimeChangelog, R.thumbnail, TYPE_ICON].map((name) => [name, ["GET"]]),
+  ...[
+    R.open,
+    R.update,
+    R.delete,
+    R.restore,
+    R.duplicate,
+    R.create,
+    R.source,
+    R.assign,
+    R.start,
+    R.import,
+    R.designSystemsDefault,
+    R.foldersCreate,
+    R.foldersUpdate,
+    R.foldersDelete,
+    R.foldersMove,
+    REPLICA_ROUTES.mode
+  ].map((name) => [name, ["POST"]]),
+  // `GET` how a copy stands, `POST` syncs it.
+  [REPLICA_ROUTES.status, ["GET", "POST"]]
+]);
+var PICTURE_ROUTES = /* @__PURE__ */ new Set([R.thumbnail, TYPE_ICON, "marketplaces.image"]);
+var UPLOAD_MAX_BYTES = 48 * 1024 * 1024;
+var KEEP_MS = 3 * 6e4;
+var PICTURE_MS = 8e3;
+var EVENTS_MAX = 400;
+var IDLE_MS = 9e4;
+var LIBRARY_TIMING = Object.freeze({
+  hold: HOLD_MS,
+  /** How long events gather before they go to the page: an agent's edits come in bursts. */
+  gather: 500,
+  /** How long after the stream broke, or would not open, it is tried again. */
+  reopen: 1e3,
+  idle: IDLE_MS,
+  keep: KEEP_MS,
+  picture: PICTURE_MS
+});
+var failure = (failed, message2) => ({ failed, message: message2 });
+var words = (error) => String(error?.message ?? error ?? "unknown error");
+var textual = (type) => /^(?:application\/json|text\/)/i.test(type);
+function createLibrary(deps) {
+  const timing = { ...LIBRARY_TIMING, ...deps.timing };
+  const doFetch = deps.fetch ?? ((...args) => fetch(...args));
+  let closed = false;
+  let ids = 0;
+  const newId = () => `${Date.now().toString(36)}-${(++ids).toString(36)}`;
+  let known = null;
+  function daemon(stale) {
+    if (known === null || known === stale) {
+      const read = deps.readDaemon().then(
+        (found) => {
+          if (!found && known === read) known = null;
+          return found;
+        },
+        () => {
+          if (known === read) known = null;
+          return null;
+        }
+      );
+      known = read;
+    }
+    return known;
+  }
+  async function send({ route, method, query, body, type, signal }) {
+    const attempt = (at2) => {
+      const url = new URL(`/api/open-artifacts.${route}`, at2.url);
+      for (const [key, value] of Object.entries(query ?? {})) url.searchParams.set(key, value);
+      return doFetch(url, {
+        method,
+        headers: { Authorization: `Bearer ${at2.token}`, ...body !== void 0 ? { "Content-Type": type || "application/json" } : {} },
+        ...body !== void 0 ? { body } : {},
+        ...signal ? { signal } : {}
+      });
+    };
+    const first = daemon();
+    const at = await first;
+    if (!at) return null;
+    let refused = null;
+    try {
+      const response = await attempt(at);
+      if (response.status !== 401 && response.status !== 403) return response;
+      refused = response;
+    } catch (error) {
+      if (signal?.aborted || method === "POST" && error?.cause?.code !== "ECONNREFUSED") throw error;
+    }
+    const again = await daemon(first);
+    if (!again) return refused;
+    if (refused && again.url === at.url && again.token === at.token) return refused;
+    return attempt(again);
+  }
+  const running = /* @__PURE__ */ new Map();
+  const answers = /* @__PURE__ */ new Map();
+  const uploads = /* @__PURE__ */ new Map();
+  let sweeping = null;
+  function keep(store, id, value) {
+    store.set(id, { value, at: Date.now() });
+    sweeping ??= setInterval(sweep, Math.max(1e3, timing.keep / 4));
+    sweeping.unref?.();
+  }
+  function sweep() {
+    for (const store of [running, answers, uploads]) {
+      for (const [id, kept] of store) if (Date.now() - kept.at >= timing.keep) store.delete(id);
+    }
+    if (sweeping && !running.size && !answers.size && !uploads.size) {
+      clearInterval(sweeping);
+      sweeping = null;
+    }
+  }
+  function shaped({ status, type, bytes }) {
+    if (textual(type) && bytes.length <= ANSWER_MAX) {
+      const text2 = bytes.toString("utf8");
+      if (Buffer.byteLength(JSON.stringify(text2)) <= ANSWER_MAX) return { status, type, text: text2 };
+    }
+    if (!bytes.length) return { status, type, text: "" };
+    const id = newId();
+    const parts = Math.ceil(bytes.length / ANSWER_PART_BYTES);
+    keep(answers, id, { bytes, left: new Set(Array.from({ length: parts }, (_, part2) => part2)) });
+    return { status, type, id, parts };
+  }
+  async function held(id, work) {
+    let timer;
+    const late = new Promise((done) => {
+      timer = setTimeout(() => done("late"), timing.hold);
+    });
+    try {
+      const out = await Promise.race([work, late]);
+      if (out === "late") {
+        keep(running, id, work);
+        return { pending: id };
+      }
+      running.delete(id);
+      return out ? shaped(out) : failure("no-daemon", "Open Artifacts is not running.");
+    } catch (error) {
+      running.delete(id);
+      return failure("failed", words(error));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function call(input) {
+    const asked = input ?? {};
+    const route = String(asked.route ?? "");
+    const method = asked.method === "POST" ? "POST" : "GET";
+    if (!PAGE_ROUTES.get(route)?.includes(method)) return failure("refused", `The library page does not call ${method} ${route || "(nothing)"}.`);
+    let body;
+    if (method === "POST") {
+      if (typeof asked.upload === "string") {
+        const whole = taken(asked.upload);
+        if (!whole) return failure("expired", "The file did not arrive whole. Try again.");
+        body = whole;
+      } else body = typeof asked.body === "string" ? asked.body : "{}";
+    }
+    if (route === R.import && !onlyLink(body)) return failure("refused", "The library page imports from a link only.");
+    const work = (async () => {
+      const response = await send({ route, method, query: strings(asked.query), ...body !== void 0 ? { body, type: String(asked.type || "application/json") } : {} });
+      if (!response) return null;
+      return { status: response.status, type: response.headers.get("content-type") ?? "", bytes: Buffer.from(await response.arrayBuffer()) };
+    })();
+    work.catch(() => void 0);
+    return held(newId(), work);
+  }
+  async function wait(input) {
+    const id = String(input?.id ?? "");
+    const kept = running.get(id);
+    return kept ? held(id, kept.value) : failure("expired", "The answer is gone.");
+  }
+  function part(input) {
+    const { id, part: index } = input ?? {};
+    const kept = answers.get(String(id ?? ""));
+    const at = Number(index);
+    if (!kept || !Number.isInteger(at) || at < 0 || at * ANSWER_PART_BYTES >= kept.value.bytes.length) return failure("expired", "The answer is gone.");
+    kept.at = Date.now();
+    kept.value.left.delete(at);
+    if (!kept.value.left.size) answers.delete(String(id));
+    return { data: kept.value.bytes.subarray(at * ANSWER_PART_BYTES, (at + 1) * ANSWER_PART_BYTES).toString("base64") };
+  }
+  function upload(input) {
+    const { id, part: index, parts, data } = input ?? {};
+    if (typeof id !== "string" || !/^[\w-]{1,64}$/.test(id) || typeof data !== "string") return failure("refused", "not a part of a file");
+    if (!Number.isInteger(parts) || parts < 1 || parts * UPLOAD_PART_BYTES > UPLOAD_MAX_BYTES + UPLOAD_PART_BYTES) return failure("refused", "The file is too large.");
+    if (!Number.isInteger(index) || index < 0 || index >= parts) return failure("refused", "not a part of a file");
+    const bytes = Buffer.from(data, "base64");
+    if (bytes.length > UPLOAD_PART_BYTES) return failure("refused", "not a part of a file");
+    let kept = uploads.get(id);
+    if (!kept) {
+      keep(uploads, id, { parts: new Array(parts).fill(void 0), bytes: 0 });
+      kept = uploads.get(id);
+    }
+    if (kept.value.parts.length !== parts) return failure("refused", "not a part of this file");
+    kept.at = Date.now();
+    kept.value.bytes += bytes.length - (kept.value.parts[index]?.length ?? 0);
+    kept.value.parts[index] = bytes;
+    return { ok: true };
+  }
+  function taken(id) {
+    const kept = uploads.get(id);
+    uploads.delete(id);
+    if (!kept || kept.value.parts.some((bytes) => bytes === void 0)) return null;
+    return Buffer.concat(kept.value.parts);
+  }
+  async function picture(item) {
+    if (!PICTURE_ROUTES.has(String(item?.route ?? ""))) return null;
+    let timer;
+    const late = new Promise((done) => {
+      timer = setTimeout(() => done("later"), timing.picture);
+    });
+    const read = (async () => {
+      const response = await send({ route: item.route, method: "GET", query: strings(item.query) });
+      const type = response?.headers.get("content-type") ?? "";
+      if (!response?.ok || !/^image\//i.test(type)) {
+        await response?.body?.cancel().catch(() => void 0);
+        return null;
+      }
+      const bytes = Buffer.from(await response.arrayBuffer());
+      return bytes.length > ANSWER_PART_BYTES ? "alone" : { type, data: bytes.toString("base64") };
+    })().catch(() => null);
+    try {
+      return await Promise.race([read, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function pictures(input) {
+    const items = input?.items ?? [];
+    if (!Array.isArray(items)) return failure("refused", "not a list of pictures");
+    if (items.length && !await daemon()) return failure("no-daemon", "Open Artifacts is not running.");
+    const out = [];
+    let size = 0;
+    const asked = items.slice(0, PICTURES_MAX);
+    for (let at = 0; at < asked.length; at += 6) {
+      if (size > ANSWER_MAX * 0.8) break;
+      for (const got of await Promise.all(asked.slice(at, at + 6).map(picture))) {
+        const room = got !== null && typeof got === "object" ? got.data.length : 0;
+        if (room && size && size + room > ANSWER_MAX) out.push("full");
+        else {
+          size += room;
+          out.push(got);
+        }
+      }
+    }
+    while (out.length < items.length) out.push("full");
+    return { pictures: out };
+  }
+  const stream = { number: 0, open: false, stop: null, notBefore: 0 };
+  let heard = [];
+  let count = 0;
+  const waiting = /* @__PURE__ */ new Set();
+  let idle = null;
+  const tell = () => {
+    for (const told of [...waiting]) told();
+  };
+  function listen() {
+    if (closed || stream.stop || Date.now() < stream.notBefore) return;
+    const stop = new AbortController();
+    stream.stop = stop;
+    void (async () => {
+      try {
+        const response = await send({ route: R.events, method: "GET", signal: stop.signal });
+        if (!response?.ok || !response.body) {
+          await response?.body?.cancel().catch(() => void 0);
+          return;
+        }
+        stream.number += 1;
+        stream.open = true;
+        heard = [];
+        tell();
+        const decoder = new TextDecoder();
+        let text2 = "";
+        const reader = response.body.getReader();
+        for (; ; ) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          text2 += decoder.decode(chunk.value, { stream: true });
+          let end;
+          while (end = /\r?\n\r?\n/.exec(text2)) {
+            const block = text2.slice(0, end.index);
+            text2 = text2.slice(end.index + end[0].length);
+            const data = block.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).replace(/^ /, "")).join("\n");
+            if (!data) continue;
+            heard.push({ at: ++count, data });
+            if (heard.length > EVENTS_MAX) heard.shift();
+            tell();
+          }
+        }
+      } catch (error) {
+        if (!stop.signal.aborted) deps.log?.(`events: ${words(error)}`);
+      } finally {
+        if (stream.stop === stop) {
+          stream.stop = null;
+          stream.open = false;
+          stream.notBefore = Date.now() + timing.reopen;
+          tell();
+        }
+      }
+    })();
+  }
+  function unlisten() {
+    const { stop } = stream;
+    stream.stop = null;
+    stream.open = false;
+    stop?.abort();
+  }
+  const next = (ms, signal) => new Promise((done) => {
+    const finish = () => {
+      waiting.delete(finish);
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      done();
+    };
+    const timer = setTimeout(finish, ms);
+    waiting.add(finish);
+    signal?.addEventListener("abort", finish, { once: true });
+  });
+  async function events(input, signal) {
+    if (idle) clearTimeout(idle);
+    idle = null;
+    const cursor = input?.cursor ?? null;
+    const missed = () => heard.length > 0 && Number(cursor?.after) < heard[0].at - 1;
+    const fresh = () => cursor && cursor.stream === stream.number ? heard.filter((event) => event.at > Number(cursor.after)) : [];
+    const until = Date.now() + timing.hold;
+    listen();
+    for (; ; ) {
+      const mine2 = cursor !== null && cursor.stream === stream.number;
+      if (stream.open && !mine2) break;
+      if (!stream.open && !stream.stop) break;
+      if (stream.open && fresh().length) {
+        if (timing.gather) await new Promise((done) => setTimeout(done, timing.gather));
+        break;
+      }
+      const left = until - Date.now();
+      if (left <= 0 || signal?.aborted || closed) break;
+      await next(left, signal);
+    }
+    if (!waiting.size) {
+      idle = setTimeout(unlisten, timing.idle);
+      idle.unref?.();
+    }
+    const mine = cursor !== null && cursor.stream === stream.number && !missed();
+    return {
+      open: stream.open,
+      cursor: { stream: stream.open ? stream.number : cursor?.stream ?? 0, after: stream.open ? count : Number(cursor?.after ?? 0) },
+      again: stream.open && !mine,
+      events: stream.open && mine ? fresh().map((event) => event.data) : []
+    };
+  }
+  return {
+    call,
+    wait,
+    part,
+    upload,
+    pictures,
+    events,
+    /** The daemon was started, or is known to have changed: it is read again. */
+    forget() {
+      known = null;
+      stream.notBefore = 0;
+    },
+    close() {
+      closed = true;
+      if (idle) clearTimeout(idle);
+      if (sweeping) clearInterval(sweeping);
+      unlisten();
+      tell();
+      running.clear();
+      answers.clear();
+      uploads.clear();
+    }
+  };
+}
+function strings(query) {
+  return Object.fromEntries(Object.entries(query ?? {}).filter((entry) => typeof entry[1] === "string"));
+}
+function onlyLink(body) {
+  try {
+    const value = JSON.parse(String(body));
+    return Object.keys(value).length === 1 && typeof value.url === "string" && /^https?:\/\//i.test(value.url.trim());
+  } catch {
+    return false;
+  }
 }
 
 // plugins/orca/src/worker.mjs
@@ -6147,6 +6694,7 @@ function createWorker(orca, deps) {
     return timer;
   };
   const call = (method, params) => orca.host.call(method, params);
+  const library = createLibrary({ readDaemon: () => deps.readDaemon(home), log, ...deps.library ?? {} });
   async function settings({ fresh = false } = {}) {
     if (!fresh && now() - settingsRead.at < timing.settingsMs) return settingsRead.value;
     let given = {};
@@ -6581,6 +7129,45 @@ function createWorker(orca, deps) {
     const workspace = owner?.workspace ?? (await focusedWorkspace())?.path ?? null;
     return { opened: await openTab(deps.runCli, { url: viewUrl, workspace }), viewUrl };
   }
+  async function placeOf2(artifact) {
+    const owner = artifact.owner?.session ? entries.get(keyOf2(artifact.owner.harness, artifact.owner.session)) : null;
+    if (owner) return { id: owner.workspaceId, path: owner.workspace };
+    if (!workspaces.size) await sync();
+    const around = [...workspaces.values()].filter((row) => isLocalWorkspace(row) && row.path);
+    for (const folder of [artifact.owner?.workspace, artifact.root]) {
+      const [closest] = around.filter((row) => under(folder, row.path)).sort((a, b) => b.path.length - a.path.length);
+      if (closest) return closest;
+    }
+    const focused = await focusedWorkspace();
+    return focused?.path && !focused.elsewhere && isLocalWorkspace(focused) ? focused : null;
+  }
+  async function openFromLibrary(input) {
+    const id = String(input?.id ?? "");
+    const state = await deps.readDaemon(home).catch(() => null);
+    if (!state || !id) return { opened: false, reason: state ? "invalid" : "no-daemon" };
+    let artifact;
+    try {
+      artifact = await deps.api(state, "artifact", void 0, { query: { id } });
+    } catch (error) {
+      return { opened: false, reason: message(error) };
+    }
+    if (typeof artifact?.view_url !== "string" || !/^https?:\/\//.test(artifact.view_url)) return { opened: false, reason: "not-found" };
+    const address = new URL(artifact.view_url);
+    if (input?.share) address.searchParams.set("panel", "share");
+    const viewUrl = address.href;
+    if (!(await settings()).openInOrca) return { opened: false, viewUrl, reason: "system" };
+    if (!deps.runCli) return { opened: false, viewUrl, reason: "no-cli" };
+    const place = await placeOf2(artifact);
+    if (!place) return { opened: false, viewUrl, reason: "no-workspace" };
+    if (!await openTab(deps.runCli, { url: viewUrl, workspace: place.path, exact: !!input?.share })) return { opened: false, viewUrl, reason: "not-opened" };
+    try {
+      await call("workspace.open", { workspaceId: place.id });
+    } catch (error) {
+      log(`workspace.open ${place.id}: ${message(error)}`);
+      return { opened: true, viewUrl, behind: true };
+    }
+    return { opened: true, viewUrl };
+  }
   async function open(name, request) {
     const values = await settings();
     if (!values.openInOrca || !deps.runCli) return false;
@@ -6608,6 +7195,7 @@ function createWorker(orca, deps) {
       return status();
     }
     daemonError = null;
+    library.forget();
     await sync();
     return status();
   }
@@ -6642,6 +7230,13 @@ function createWorker(orca, deps) {
       orca.panels.handle("oa.open", (input) => openFromPanel(input));
       orca.panels.handle("oa.nudge", (input) => nudge(input));
       orca.panels.handle("oa.start", () => start());
+      orca.panels.handle(ASK.show, (input) => openFromLibrary(input));
+      orca.panels.handle(ASK.call, (input) => library.call(input));
+      orca.panels.handle(ASK.wait, (input) => library.wait(input));
+      orca.panels.handle(ASK.part, (input) => library.part(input));
+      orca.panels.handle(ASK.upload, (input) => library.upload(input));
+      orca.panels.handle(ASK.pictures, (input) => library.pictures(input));
+      orca.panels.handle(ASK.events, (input, context) => library.events(input, context?.signal));
       syncTimer = timers.setInterval(() => void sync(), timing.syncMs);
       tickTimer = timers.setInterval(() => void tick(), timing.tickMs);
       void showStatus();
@@ -6649,6 +7244,7 @@ function createWorker(orca, deps) {
     },
     async deactivate() {
       stopped = true;
+      library.close();
       for (const disposer of disposers) disposer?.dispose?.();
       timers.clearInterval(syncTimer);
       timers.clearInterval(tickTimer);
